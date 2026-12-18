@@ -3,7 +3,7 @@
 const $=q=>document.querySelector(q), root=$('#app'), sheet=$('#sheet'), toast=$('#toast');
 const E=DynastyEngine(JSON.parse($('#kbo').textContent)), R=DynastyRanking(E);
 const {slots,code,position,phases,levels,clubs,get,player,div}=E;
-const STORE='dynasty:1:', SAVES=STORE+'save:', BOARD=STORE+'board';
+const STORE='dynasty:1:', SAVES=STORE+'save:', BOARD=STORE+'board', STAT_TAB=STORE+'player-view';
 const safeStorage={
   get(k){try{return localStorage.getItem(k);}catch{return null;}},
   set(k,x){try{localStorage.setItem(k,x);return true;}catch{return false;}},
@@ -66,10 +66,36 @@ const labelPlayer=(r,info='',extra='')=>`<span class="name">${esc(r.name)}${extr
 const navInfo={home:['home','단장실'],squad:['people','선수단'],league:['cal','리그 센터'],history:['clock','구단 연혁'],archive:['search','기록실'],ranking:['trophy','주간 랭킹'],guide:['book','게임 안내'],save:['save','저장 관리']};
 const blankHome=()=>({club:0,name:'',manager:'',level:1,seed:fresh(),ownSeed:false,open:false});
 let home=blankHome(),slot=Number(safeStorage.get(STORE+'slot'))||1;
-let s=null, page='home', previous='home', saved=true, modal='',modalBack=[],offlineMsg='',draftTab='real',choice=null,assignment=-1;
+let s=null, page='home', previous='home', saved=true, modal='',modalBack=[],offlineMsg='',choice=null,assignment=-1;
+let statTab=safeStorage.get(STAT_TAB)==='ability'?'ability':'real';
 let squadTab='bat',leagueTab='table',sortStat='hr',scope='league',statPost=false,simBusy=false,swapFrom=null,calPage=0,rankWeek='',rankLevel=1;
 let arch={kind:'b',year:0,team:'',pos:'',name:'',sort:'hr',dir:-1,page:0},timer,rankCache=null;
 let slotConflict=false, viewedEntry=null;
+const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
+const html=document.documentElement;
+const originalIcon=$('link[rel=icon]').href;
+let currentView='',currentPanel='',lastOffers='';
+function theme(){
+  const team=clubs[s?.club??home.club][0];
+  if(html.dataset.club===team)return;
+  html.dataset.club=team;
+  const style=getComputedStyle(html);
+  $('meta[name=theme-color]').content=style.getPropertyValue('--nav').trim();
+  $('link[rel=icon]').href=originalIcon.replace('4e45b3',style.getPropertyValue('--ac').trim().slice(1));
+}
+function motion(node,frames,duration=190,delay=0){
+  if(!node?.animate||reduced.matches)return;
+  node.animate(frames,{duration,delay,fill:'backwards',easing:'cubic-bezier(.2,.7,.24,1)'});
+}
+function reveal(node,shift=5,duration=190,delay=0){
+  motion(node,[{opacity:.26,transform:`translateY(${shift}px)`},{opacity:1,transform:'none'}],duration,delay);
+}
+function tabPreference(tab){
+  if(!['real','ability'].includes(tab)||statTab===tab)return;
+  statTab=tab;
+  safeStorage.set(STAT_TAB,tab);
+  if(page==='home'&&s?.phase==='draft')refreshScout();
+}
 function loadSlot(n){
   const raw=safeStorage.get(SAVES+n);if(!raw)return null;
   try{return E.read(raw);}catch{offlineMsg='저장 파일을 읽을 수 없습니다. 저장 관리에서 다른 구단을 선택해 주세요.';return null;}
@@ -105,6 +131,7 @@ function closeSheet(){
   modal='';modalBack=[];viewedEntry=null;
 }
 function showSheet(id,name,content,wide=false,back=false){
+  const replace=sheet.open;
   if(sheet.contains(toast))document.body.append(toast);
   if(back&&sheet.open)modalBack.push([modal,sheet.innerHTML,sheet.className,sheet.scrollTop]);
   if(!back&&modal!==id)modalBack=[];
@@ -112,12 +139,14 @@ function showSheet(id,name,content,wide=false,back=false){
   sheet.className=wide?'wide':'';
   sheet.innerHTML=`<div class="sheethead">${modalBack.length?iconBtn('이전 화면','sheetback','prev','bare'):''}<h2 id="sheet-title" class="flex">${name}</h2>${iconBtn('닫기','close','x','bare')}</div>${content}`;
   if(!sheet.open)sheet.showModal();sheet.scrollTop=0;document.body.classList.add('modal-open');
+  if(replace)reveal(sheet.lastElementChild,4,160);
 }
 function backSheet(){
   if(!modalBack.length)return closeSheet();
   const [id,html,cls,top]=modalBack.pop();
   if(sheet.contains(toast))document.body.append(toast);
   modal=id;sheet.className=cls;sheet.innerHTML=html;sheet.scrollTop=top;
+  reveal(sheet.lastElementChild,-4,160);
 }
 sheet.addEventListener('cancel',ev=>{ev.preventDefault();backSheet();});
 sheet.addEventListener('click',ev=>{
@@ -133,7 +162,7 @@ function navBtn(n){
   return btn(name+(s&&n==='squad'?`<span>${s.roster.filter(Boolean).length}/20</span>`:''),'nav:'+n,'nav '+(page===n?'on':''),ic,page===n?'aria-current="page"':'');
 }
 function navItems(){
-  return `<div class="navgroup">구단 운영</div>${['home','squad','league','history'].map(navBtn).join('')}<div class="navgroup">기록</div>${['archive','ranking'].map(navBtn).join('')}<div class="railBottom">${navBtn('guide')}${navBtn('save')}<span class="railFoot">KBO 1982 – 2026 · v1.0</span></div>`;
+  return `<div class="navgroup">구단 운영</div>${['home','squad','league','history'].map(navBtn).join('')}<div class="navgroup">기록</div>${['archive','ranking'].map(navBtn).join('')}<div class="railBottom">${navBtn('guide')}${navBtn('save')}<span class="railFoot">KBO 1982 – 2026 · v1.1</span></div>`;
 }
 function clubBlock(){
   return `<div class="navclub"><div class="clubInitial">${s?esc(s.names[0].slice(0,/^[a-z]+$/i.test(s.names[0])?3:2)):icon('people')}</div><div class="flex"><b>${s?esc(s.names[0]):'새 구단'}</b><small class="ellipsis">${s?esc(s.manager)+' · '+yearText(s.year):'창단 준비 중'}</small></div></div>`;
@@ -157,12 +186,38 @@ function go(n){
   paint(true);
 }
 function paint(reset=false){
+  theme();
+  const view=page==='home'?(s?.phase||'founding'):page;
+  const offers=view==='draft'?s.offers.join(','):'';
+  const panel=page==='squad'?squadTab:page==='league'?[leagueTab,scope,sortStat,statPost,calPage].join('/'):
+    page==='archive'?[arch.kind,arch.page].join('/'):page==='ranking'?[rankLevel,boardMode,rankWeek,!!rankCache].join('/'):'';
   const mobile=bottom();
   const body=({home:desk,squad:squadView,league:leagueView,history:historyView,ranking:rankingView,archive:archiveView,guide:guideView,save:saveView})[page]();
   const warn=slotConflict?'다른 탭에서 이 구단에 저장했습니다. 새로고침하거나 파일로 보관하세요.':!saved?'브라우저 저장 공간이 부족하거나 차단되었습니다. 저장 관리에서 파일을 내려받으세요.':offlineMsg;
   root.innerHTML=`<div class="shell"><aside class="rail">${brand()}${clubBlock()}${navItems()}</aside>
     <div class="work">${top()}<main class="${mobile?'hasbar ':''}${!s&&page==='home'?'home':''}">${warn?note(warn,'warn'):''}${body}</main>${mobile}</div></div>`;
   if(reset){window.scrollTo(0,0);$('main h1')?.focus({preventScroll:true});}
+  // Leave the fixed navigation and mobile draft footer anchored during transitions.
+  if(view!==currentView){
+    reveal($('.seasonGo')?$('.headline > div:first-child'):$('.headline'),5,195);
+    if(view!=='draft')reveal($('main > .stack, main > .grid, main > .duo, main > .ranklayout, main > .card'),6,220,28);
+    if(view==='result'){
+      reveal($('.resultbanner'),7,310,55);
+      motion($('.won .trophy'),[{transform:'scale(.72)'},{transform:'scale(1.12)',offset:.65},{transform:'none'}],400,105);
+    }
+  }else if(panel!==currentPanel){
+    if(page==='archive')reveal($('#recordList'),4,160);
+    if(page==='ranking')reveal($('.ranklayout .scroll, .ranklayout .empty'),3,170);
+    if(page==='squad'||page==='league'){
+      motion($('main .tabs .on'),[{opacity:.46},{opacity:1}],150);
+      for(const el of document.querySelectorAll('main .tabs ~ .scroll, main .tabs ~ .panel, main .tabs ~ .bracket, main .tabs ~ .gamerow'))reveal(el,4,160);
+    }
+  }
+  if(offers&&offers!==lastOffers){
+    document.querySelectorAll('.picktable tbody tr').forEach((tr,i)=>reveal(tr,5,160,i*32));
+    reveal($('.scoutbody'),4,175);
+  }
+  currentView=view;currentPanel=panel;lastOffers=offers;
   if(page==='ranking'&&!rankCache)loadRank();
 }
 function commit(reset=false){
@@ -180,7 +235,7 @@ function founding(){
   const preview=E.create({seed:home.seed});
   const fields=`<div class="homeTitle"><h2>구단 창단</h2>${badge('저장 슬롯 '+slot)}</div>
     <div class="formgrid">
-      <div class="field">구단 선택<div class="clubgrid">${clubs.map(([n],i)=>btn(n,'club:'+i,'clubbtn '+(i===home.club?'on':''),'',`aria-pressed="${i===home.club}"`)).join('')}</div></div>
+      <div class="field">구단 선택<div class="clubgrid">${clubs.map(([n],i)=>btn(n,'club:'+i,'clubbtn '+(i===home.club?'on':''),'',`data-club="${n}" aria-label="${clubs[i][1]}" aria-pressed="${i===home.club}"`)).join('')}</div></div>
       <div class="two"><label class="field">단장 이름<input id="manager" value="${esc(home.manager)}" autocomplete="off" maxlength="12" placeholder="신인 단장"></label><label class="field">구단 이름<input id="teamname" value="${esc(home.name)}" maxlength="14" autocomplete="off" placeholder="${clubs[home.club][0]}"></label></div>
       <div class="field">리그 난이도${seg(levels.map((x,i)=>[i,x]),home.level,'level')}<small>${['우승에 처음 도전할 때 추천합니다.','상대 팀의 전력이 고르게 섞입니다.','상대 팀이 상위권 선수 위주로 구성됩니다.'][home.level]}</small></div>
       <details id="seed-exp" ${home.open?'open':''}><summary>드래프트 코드 설정 <span class="muted tiny">· 선택</span></summary>
@@ -198,7 +253,29 @@ function founding(){
     </div></div>`;
 }
 function focusChoice(key){
-  choice=key;assignment=E.defaultSlot(s,get(key));draftTab='real';
+  choice=key;assignment=E.defaultSlot(s,get(key));
+}
+function refreshScout(){
+  const scout=$('.scout');
+  if(!scout)return;
+  const compare=statTab==='ability';
+  $('.picktable').classList.toggle('compare',compare);
+  const label=$('.pickcard h2 .pill');
+  label.textContent=compare?'기록 + 전력':'실제 기록';
+  label.className='pill '+(compare?'brandcolor':'good');
+  const oldBars=[...scout.querySelectorAll('.bar i')].map(el=>el.style.width);
+  for(const row of document.querySelectorAll('.pickable')){
+    const selected=row.dataset.a==='choose:'+choice;
+    row.classList.toggle('on',selected);
+    row.querySelector('button').setAttribute('aria-pressed',String(selected));
+  }
+  scout.outerHTML=candidatePanel();
+  const positions=$('.openroles .positions');
+  if(positions)positions.outerHTML=openSlots();
+  reveal($('.scoutbody'),3,160);
+  document.querySelectorAll('.scout .bar i').forEach((bar,i)=>{
+    motion(bar,[{width:oldBars[i]||'0%'},{width:bar.style.width}],225,i*22);
+  });
 }
 function recordStats(r,full=false){
   if(r.p){
@@ -211,11 +288,14 @@ function recordStats(r,full=false){
 function ability(r,at=-1,entry=null){
   const historical=entry&&at>=0&&entry.roster[at]===r.key;
   const applied=!entry&&s&&at>=0&&player(s,at)===r;
-  const v=historical?entry.strengths[at]:applied?E.value(s,at):r.rate;
+  if(historical&&entry.rules!==2)r=E.classic().get(r.key);
+  if(applied&&s.league&&!s.ratingsFrom)r=E.forSeason(s).get(r.key);
+  const v=historical?entry.strengths[at]:applied?E.forSeason(s).value(s,at):r.rate;
   const future=applied?s.year-s.roster[at].since:0;
   const effect=historical?`시즌 보정 ${plus(v-r.rate)}`:`다음 시즌 성장 ${plus(E.growth(r,future+1)-E.growth(r,future))}${applied&&s.focus.includes(at)?' · 집중 훈련 +3':''}${applied&&E.rolePenalty(r,E.fieldSlot(s,at))?' · 보직 전환 −'+E.rolePenalty(r,E.fieldSlot(s,at)):''}`;
+  const usage=r.load?`<div class="workload"><span>${r.p?(r.starter?'선발':'구원')+' '+ip(r.outs)+'이닝':'타자 '+r.pa+'타석'} · 기준 ${r.load.target}${r.p?'이닝':'타석'}</span>${badge(r.load.weight<1?'출장량 보정':'기준 충족',r.load.weight<1?'brandcolor':'good')}</div>`:'';
   return `<div class="spread"><b>${historical?yearText(entry.year)+' 당시 전력':'게임 종합'}</b><span class="bigger ac">${v}</span></div><div class="skills">${r.skills.map(([k,n])=>`<div><span>${k}</span><div class="bar"><i style="width:${n}%"></i></div><b>${n}</b></div>`).join('')}</div>
-    <div class="sm muted gap8">원기록 환산 ${r.rate} · ${effect}</div>`;
+    ${usage}<div class="sm muted gap8">기본 전력 ${r.rate} · ${effect}</div>`;
 }
 function handLabel(r){
   const m={R:'우',S:'양',L:'좌'},[b,p]=r.hand.split('/');
@@ -227,19 +307,20 @@ function bio(r){
 }
 function candidateTable(){
   const pit=E.currentP(s);
-  const headers=[['선수 · 시즌','left'],['위치','left'],...(pit?[['승–패','widecell'],'이닝','ERA','탈삼진',['세이브','extraCol']]:[['타석','widecell'],'타율','홈런','OPS',['도루','extraCol']])];
+  const headers=[['선수 · 시즌','left'],['위치','left'],['전력','gradecell'],...(pit?[['승–패','widecell'],'이닝','ERA','탈삼진',['세이브','extraCol']]:[['타석','widecell'],'타율','홈런','OPS',['도루','extraCol']])];
   return table(headers,s.offers.map(get).map(r=>`<tr class="pickable ${r.key===choice?'on':''}" data-a="choose:${r.key}">
     <td>${btn(`<i class="radio"></i><span>${labelPlayer(r)}</span>`,'choose:'+r.key,'inline left','',`aria-pressed="${r.key===choice}"`)}</td>
     <td class="left">${badge(r.pos,!r.p?'':r.starter?'brandcolor':'good')}</td>
+    <td class="gradecell"><b>${r.rate}</b></td>
     ${pit?`<td class="widecell">${r.w}–${r.l}</td><td>${ip(r.outs)}</td><td><b>${era(r.era)}</b></td><td>${r.k}</td><td class="extraCol">${r.sv}</td>`:
       `<td class="widecell">${r.pa}</td><td>${scaled(r.av)}</td><td>${r.hr}</td><td><b>${scaled(r.ops)}</b></td><td class="extraCol">${r.sb}</td>`}
-    </tr>`).join(''),'picktable');
+    </tr>`).join(''),'picktable'+(statTab==='ability'?' compare':''));
 }
 function candidatePanel(){
   const r=get(choice),fit=E.slotFit(s,r);
   return `<div class="scout"><div class="spread"><div class="flex"><div class="row"><h2>${esc(r.name)}</h2>${badge(r.pos,'brandcolor')}</div><p class="muted sm gap4">${bio(r)}</p></div>${btn('상세 기록','player:'+choice,'link','search')}</div>
-    ${seg([['real','실제 기록'],['ability','게임 능력']],draftTab,'drafttab','tabs')}
-    <div class="scoutbody">${draftTab==='real'?recordStats(r):ability(r)}</div>
+    ${seg([['real','실제 기록'],['ability','게임 능력']],statTab,'drafttab','tabs')}
+    <div class="scoutbody">${statTab==='real'?recordStats(r):ability(r)}</div>
     <div class="pickfooter"><div class="slotselect"><b>배치</b>${fit.length>1?select(fit.map(i=>[i,slots[i]]),assignment,'assign','배치할 위치'):`<span>${slots[assignment]}</span>`}</div>
     <div class="pickaction">${nextBtn(`${esc(r.name)}<span class="desktop"> · ${slots[assignment]}</span> 지명`,'pick:'+choice,'btn primary large w100')}</div></div></div>`;
 }
@@ -257,7 +338,7 @@ function draftView(){
   return `<div class="draft">${title(label+` <small class="round">${s.pick+1}<em> / ${s.total}</em></small>`,
     `${yearText(s.year)} · ${pit?'투수':'타자'} 지명 · 서로 다른 네 시즌 중 한 명 선택`,btn('남은 지명 자동','autopick','btn','wand'))}
     <div class="draftlayout"><div class="stack">
-     ${card('지명 후보 '+badge('실제 기록','good'),candidateTable()+`<div class="cardfoot"><span class="muted sm">${pit?'SP 선발 · RP 불펜 · CP 마무리':'선수 이름을 눌러 기록을 비교하세요.'}</span>${btn('다시 뽑기 '+s.refresh+'회','reroll','link','refresh',s.refresh?'':'disabled')}</div>`,`<span class="muted sm">${pit?'투수':'타자'} ${pit?n-b:b} / ${pit?11:9}명</span>`,'pickcard')}
+     ${card('지명 후보 '+(statTab==='ability'?badge('기록 + 전력','brandcolor'):badge('실제 기록','good')),candidateTable()+`<div class="cardfoot"><span class="muted sm">${pit?'SP 선발 · RP 불펜 · CP 마무리':'선수 이름을 눌러 기록을 비교하세요.'}</span>${btn('다시 뽑기 '+s.refresh+'회','reroll','link','refresh',s.refresh?'':'disabled')}</div>`,`<span class="muted sm">${pit?'투수':'타자'} ${pit?n-b:b} / ${pit?11:9}명</span>`,'pickcard')}
      ${card('선수단 '+badge(n+'/20'),openSlots(),btn('명단 보기','nav:squad','link','people'),'openroles desktop')}
     </div><div class="card">${candidatePanel()}</div></div>
     <div class="onlymob spread draftstatus">${btn('선수단 '+n+'/20','nav:squad','link','people')}${btn('남은 자리','slots','link subtle','list')}</div>
@@ -266,6 +347,7 @@ function draftView(){
 function playerDetail(k,kind='real',back=false){
   const r=get(k);
   if(!r)return;
+  if(kind==='ability'&&!r.valid)kind='real';
   // Keep a historical or ranked roster separate from the active club through nested profiles.
   const entry=sheet.open&&['snapshot','player'].includes(modal)?viewedEntry:null;
   const index=entry?entry.roster.indexOf(k):s?s.roster.findIndex(m=>m?.key===k):-1;
@@ -288,7 +370,8 @@ function playerDetail(k,kind='real',back=false){
     const gl=s.league;
     content=`<h3>${s.year}년 차 정규시즌</h3><div class="gap8">${gameStats(gl.stats[0][index],r.p)}</div>${gl.ps&&gl.ps.stats[0][index].g?`<h3 class="topgap">포스트시즌</h3><div class="gap8">${gameStats(gl.ps.stats[0][index],r.p)}</div>`:''}`;
   }else if(kind==='ability'){
-    content=ability(r,index,entry)+`<p class="sm muted topgap">시대별 리그 평균과 기록 분량을 반영한 게임 내 수치입니다. 나이에 따른 성장은 가상의 변화입니다.</p>`;
+    const legacy=entry&&index>=0?entry.rules!==2:index>=0&&s?.league&&!s.ratingsFrom;
+    content=ability(r,index,entry)+`<p class="sm muted topgap">${legacy?'이 시즌에는 업데이트 전 평가 방식을 적용했습니다.':'출장량이 기준보다 적으면 기록의 영향을 줄여 평가합니다. 기준은 시즌 길이와 보직에 따라 다릅니다.'} 실제 성적은 그대로입니다.</p>`;
   }else{
     const a=E.profiles.get(r.id).filter(x=>x.p===r.p);
     const hs=r.p?['시즌','팀','이닝','ERA','탈삼진','세이브']:['시즌','팀','타석','타율','홈런','OPS'];
@@ -318,15 +401,15 @@ function lineup(part,edit=false,small=false){
       <td class="left">${btn(labelPlayer(r,'',s.focus.includes(i)?' <small class="ac">훈련</small>':warn?' <small class="brown">전환</small>':''),'player:'+r.key,'left')}</td>
       ${pitch?'':`<td class="left">${badge(code[i])}</td>`}
       <td class="widecell">${pitch?ip(r.outs):scaled(r.av)}</td><td class="realcol">${pitch?era(r.era):scaled(r.ops)}</td>${small?'':`<td class="extraCol">${E.nextExpiry(s.year,i)===s.year?badge('올해','gold'):E.nextExpiry(s.year,i)+'년 차'}</td>`}
-      <td><b class="${warn?'brown':E.value(s,i)>=80?'green':''}">${E.value(s,i)}</b></td>
+      <td><b class="${warn?'brown':E.forSeason(s).value(s,i)>=80?'green':''}">${E.forSeason(s).value(s,i)}</b></td>
       ${edit?`<td>${btn(swapFrom&&swapFrom.part===part?(from?'취소':'여기로'):icon('swap'),'swap:'+part+':'+x,'swap '+(from?'ac':''),'',`aria-label="${esc(r.name)} ${first} 교체"`)}</td>`:''}</tr>`;
   }).join(''),'tight roster');
 }
 function rosterSummary(){
   const complete=!s.roster.includes(null);
   const filled=list=>list.filter(i=>s.roster[i]);
-  const value=list=>Math.round(E.avg(filled(list),i=>E.value(s,i)))||'–';
-  return `<section class="card summary">${[[complete?'팀 전력':'선수단',complete?E.power(s).toFixed(1):filled(E.allSlots).length+'/20'],['타선',value(E.batterSlots)],['선발진',value(s.rotation.slice(0,5))],['불펜',value(s.rotation.slice(5))]].map(([a,b],ix)=>`<div><span>${a}</span><strong class="${ix===0?'ac':''}">${b}</strong></div>`).join('')}</section>`;
+  const value=list=>Math.round(E.avg(filled(list),i=>E.forSeason(s).value(s,i)))||'–';
+  return `<section class="card summary">${[[complete?'팀 전력':'선수단',complete?E.forSeason(s).power(s).toFixed(1):filled(E.allSlots).length+'/20'],['타선',value(E.batterSlots)],['선발진',value(s.rotation.slice(0,5))],['불펜',value(s.rotation.slice(5))]].map(([a,b],ix)=>`<div><span>${a}</span><strong class="${ix===0?'ac':''}">${b}</strong></div>`).join('')}</section>`;
 }
 function controls(){
   const choices=(q)=>[[-1,'집중 훈련 없음'],...(q?E.pitchingSlots:E.batterSlots).map(i=>[i,player(s,i).name+' · '+slots[E.fieldSlot(s,i)]])];
@@ -396,7 +479,7 @@ function opponent(t){
 }
 function teamSummary(){
   const l=s.league, v=l.table[0];
-  const data=[['리그 순위',l.day?E.ranks(s).indexOf(0)+1+'위':'–'],['승률',v.w+v.l?rate(E.split(v)):'–'],['득실차',plus(v.rs-v.ra)],['팀 전력',E.power(s).toFixed(1)]];
+  const data=[['리그 순위',l.day?E.ranks(s).indexOf(0)+1+'위':'–'],['승률',v.w+v.l?rate(E.split(v)):'–'],['득실차',plus(v.rs-v.ra)],['팀 전력',E.forSeason(s).power(s).toFixed(1)]];
   return `<section class="card summary">${data.map(([a,b],i)=>`<div><span>${a}</span><strong class="${!i?'ac':''}">${b}</strong></div>`).join('')}</section>`;
 }
 function scoreRow(g,i){
@@ -453,7 +536,7 @@ function gameStats(a,p){
 function seasonPlayer(t,i,ps){
   const r=E.athlete(s,t,i);
   showSheet('seasonplayer',esc(r.name)+' · '+esc(s.names[t]),`<div class="panel stack"><h3>${r.y} ${esc(r.team)} 실제 기록</h3>${recordStats(r)}
-    <h3>${yearText(s.year)} ${ps?'포스트시즌':'정규시즌'} 게임 성적</h3>${gameStats((ps?s.league.ps:s.league).stats[t][i],r.p)}${btn('실제 기록 더 보기','player:'+r.key,'link','search')}</div>`);
+    <h3>${yearText(s.year)} ${ps?'포스트시즌':'정규시즌'} 게임 성적</h3>${gameStats((ps?s.league.ps:s.league).stats[t][i],r.p)}${btn('선수 상세 보기','player:'+r.key,'link','search')}</div>`);
 }
 function calendarView(){
   const l=s.league;const start=calPage*12;
@@ -503,24 +586,170 @@ function boxView(id,tab='points'){
    ${seg([['points','득점 장면'],['0',esc(s.names[b.pair[0]])],['1',esc(s.names[b.pair[1]])]],tab,'box:'+id,'tabs boxnav')}<div>${text}</div>
    <div class="cardfoot"><span class="muted tiny">게임 속 경기 기록</span>${btn('닫기','close','btn primary')}</div>`,true);
 }
+const simulation=$('#simulation');
+function simLayout(team){
+  const stages=[['league','정규시즌'],['semi','준결승'],['final','한국시리즈']];
+  const stepper=stages.map(([id,label],i)=>`<span data-step="${id}"><i>${i+1}</i>${label}</span>`).join(icon('next'));
+  return `<header class="simTop">
+    <div class="row flex">${icon('shield')}<div class="flex"><h2 id="sim-title" class="ellipsis">${esc(team.names[0])}</h2>
+    <div>${yearText(team.year)} · ${levels[team.level]} 리그</div></div></div>
+    <div class="simNow"><i aria-hidden="true"><b></b><b></b><b></b></i>시즌 진행 중</div>
+    </header>
+    <div class="simWrap">
+      <div class="simSteps">${stepper}</div>
+      <div id="sim-stage" class="srOnly" role="status"></div>
+      <div id="sim-stats"></div>
+      <div class="simFoot">${btn('결과 바로 보기','simskip','btn','fast','autofocus')}</div>
+    </div>`;
+}
+function simChart(){
+  return `<div class="simRegular">
+    <div class="spread simNumbers">
+      <span><strong id="sim-day">0</strong><small> / 144경기</small></span>
+      <span class="ac"><strong id="sim-rank">–</strong>위</span>
+    </div>
+    <div class="simProgress" role="progressbar" aria-label="정규시즌 경기 수" aria-valuemin="0" aria-valuemax="144" aria-valuenow="0"><div></div></div>
+    <div class="spread simRecord"><b id="sim-record">0승 0패 0무</b><span>승률 <b id="sim-pct">–</b></span></div>
+    <div class="simTrend">
+      <div class="spread"><b>순위 변화</b><span id="sim-cut">상위 4팀 진출</span></div>
+      <div class="chartPlot" aria-hidden="true">
+        <span>1위</span><span>4위</span><span>10위</span>
+        <svg viewBox="0 0 432 90" preserveAspectRatio="none">
+          <path d="M0 0H432M0 90H432" class="chartGrid"/>
+          <path d="M0 30H432" class="chartCut"/>
+          <path class="chartArea"/><path class="chartLine"/>
+        </svg>
+        <i class="chartDot" hidden></i>
+      </div>
+    </div>
+  </div>`;
+}
+function simSeries(team,frame){
+  const {stage,opponent,target,own,other,winner,games}=frame;
+  const count=target*2-1,final=stage==='final';
+  const label=winner===null?(own===other?'시리즈 동률':own>other?'시리즈 우세':'시리즈 열세'):
+    winner===0?(final?'한국시리즈 우승':'한국시리즈 진출'):(final?'준우승':'준결승 탈락');
+  const tiles=E.range(0,count).map(i=>`<div><small>${i+1}차전</small><b class="${i>=games.length?'unplayed':games[i]?'win':'loss'}">${i>=games.length?'–':games[i]?'승':'패'}</b></div>`).join('');
+  return `<div class="simPost">
+    <div class="spread"><b>${phases[stage]} ${games.length}차전</b><span class="sm muted">${count}전 ${target}선승</span></div>
+    <div class="seriesScore"><span class="ellipsis ac">${esc(team.names[0])}</span><strong><b class="ac">${own}</b><i>–</i>${other}</strong><span class="ellipsis">${esc(team.names[opponent])}</span></div>
+    <div class="seriesTiles">${tiles}</div>
+    <div class="seriesStatus">${label}${winner===null?' · '+(final?'우승':'결승 진출')+'까지 '+(target-own)+'승':''}</div>
+  </div>`;
+}
+function simDisplay(team){
+  let stage='',line='',firstX=0,priorRank;
+  const stats=$('#sim-stats');
+  return frame=>{
+    const changed=stage!==frame.stage;
+    if(changed){
+      stage=frame.stage;
+      const current=['league','semi','final'].indexOf(stage);
+      simulation.querySelectorAll('[data-step]').forEach((el,i)=>{
+        el.className=i===current?'current':i<current?'passed':'';
+        if(i===current)el.setAttribute('aria-current','step');else el.removeAttribute('aria-current');
+        if(i<current)el.querySelector('i').innerHTML=icon('check');
+      });
+      $('#sim-stage').textContent=phases[stage]+' 진행 중';
+      if(stage==='league')stats.innerHTML=simChart();
+    }
+    if(stage==='league'){
+      const {day,rank}=frame;
+      $('#sim-day').textContent=day;
+      $('#sim-rank').textContent=rank||'–';
+      $('#sim-record').textContent=rec(frame);
+      $('#sim-pct').textContent=frame.w+frame.l?rate(E.split(frame)):'–';
+      const bar=$('.simProgress');
+      bar.setAttribute('aria-valuenow',String(day));
+      bar.firstElementChild.style.transform='scaleX('+(day/144)+')';
+      if(day&&rank){
+        const x=day*3,y=(rank-1)*10;
+        if(!line)firstX=x;
+        line+=(line?' L':'M')+x+' '+y;
+        $('.chartLine').setAttribute('d',line);
+        $('.chartArea').setAttribute('d',line+' V90 H'+firstX+' Z');
+        const dot=$('.chartDot');dot.hidden=false;
+        dot.style.left=(day/144*100)+'%';dot.style.top=(y/90*100)+'%';
+        if(day===144){
+          $('#sim-cut').textContent=rank<=4?'준결승 진출':'정규시즌 탈락';
+          $('#sim-cut').className=rank<=4?'green strong':'strong';
+        }
+        if(priorRank!==rank)reveal($('#sim-rank'),priorRank<rank?-3:3,120);
+        priorRank=rank;
+      }
+    }else{
+      stats.innerHTML=simSeries(team,frame);
+      if(changed)reveal(stats.firstElementChild,6,200);
+      const tile=stats.querySelectorAll('.seriesTiles b')[frame.games.length-1];
+      motion(tile,[{opacity:.4,transform:'scale(.78)'},{opacity:1,transform:'none'}],170);
+    }
+  };
+}
 function runSeason(){
   if(simBusy||!s||!['ready','league','qualify','semi','final'].includes(s.phase))return;
   simBusy=true;
   const current=s;
-  const button=document.querySelector('[data-a="runseason"]');
-  if(button){button.disabled=true;button.textContent='시즌 계산 중…';}
-  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+  let next,frames,draw,tick,done=false;
+  const skip=()=>advance(true);
+  const hide=()=>{if(document.hidden)skip();};
+  const escape=ev=>{ev.preventDefault();skip();};
+  function finish(error){
+    if(done)return;
+    done=true;clearTimeout(tick);
+    document.removeEventListener('visibilitychange',hide);
+    window.removeEventListener('pagehide',skip);
+    simulation.removeEventListener('cancel',escape);
+    reduced.removeEventListener?.('change',skip);
+    if(simulation.open)simulation.close();
+    simulation.innerHTML='';document.body.classList.remove('modal-open');
+    simBusy=false;
+    if(error){
+      console.error(error);
+      notify('시즌 진행에 실패했습니다. 이전 편성은 유지됩니다.');return;
+    }
+    if(s!==current)return;
+    next.history.at(-1).finishedAt=Date.now();
+    s=next;page='home';statPost=false;commit(true);
+  }
+  function advance(fast=false){
+    if(done)return;
     try{
-      if(s!==current)return;
-      const next=structuredClone(current);
-      if(!E.runSeason(next))throw Error('진행할 수 없는 시즌입니다.');
-      next.history.at(-1).finishedAt=Date.now();
-      E.check(next);s=next;page='home';statPost=false;commit(true);
-    }catch(e){
-      console.error(e);
-      s=current;paint();notify('시즌 진행에 실패했습니다. 이전 편성은 유지됩니다.');
-    }finally{simBusy=false;}
-  }));
+      clearTimeout(tick);
+      if(fast||reduced.matches||document.hidden){
+        if(next.phase!=='result'&&!E.runSeason(next))throw Error('진행할 수 없는 시즌입니다.');
+      }else{
+        const step=frames.next();
+        if(!step.done){
+          const frame=step.value;
+          draw(frame);
+          const wait=frame.stage==='league'?(frame.day===144?560:128):(frame.winner===null?310:620);
+          tick=setTimeout(advance,wait);
+          return;
+        }
+      }
+      E.check(next);
+    }catch(error){finish(error);return;}
+    finish();
+  }
+  try{
+    next=structuredClone(current);
+    frames=E.seasonFrames(next);
+    simulation.innerHTML=simLayout(next);
+    draw=simDisplay(next);
+    if(['league','ready'].includes(next.phase)){
+      const day=next.league?.day||0,t=next.league?.table[0]||{w:0,l:0,d:0};
+      draw({stage:'league',day,rank:day?E.ranks(next).indexOf(0)+1:0,w:t.w,l:t.l,d:t.d});
+    }
+    $('button[data-a=simskip]').addEventListener('click',skip,{once:true});
+    simulation.addEventListener('cancel',escape);
+    document.addEventListener('visibilitychange',hide);
+    window.addEventListener('pagehide',skip);
+    reduced.addEventListener?.('change',skip);
+    document.body.classList.add('modal-open');
+    simulation.showModal();
+    if(next.phase==='ready'&&!reduced.matches&&!document.hidden)tick=setTimeout(advance,100);
+    else advance();
+  }catch(error){finish(error);}
 }
 function seasonReport(){
   const l=s.league, t=l.table[0];
@@ -873,6 +1102,7 @@ function guideView(){
   const notes=[
     ['왕조의 조건','같은 구단으로 한국시리즈 3시즌 연속 우승이 목표입니다. 정규시즌 1위만으로는 횟수가 늘지 않습니다. 우승에 실패하면 연속 기록이 0이 되고 통산 우승과 최장 기록은 남습니다.'],
     ['지명과 실제 기록','타자 9명과 투수 11명을 뽑습니다. 100타석 이상 타자 또는 20이닝 이상 투수의 서로 다른 시즌 4개를 비교하세요. 첫해 3번, 다음 해부터 1번 다시 뽑을 수 있습니다. 한 사람은 한 시즌만 보유할 수 있습니다.'],
+    ['게임 능력과 출장량','선수 비교에 쓰는 탭은 직접 바꿀 때까지 유지됩니다. 정규시즌 길이에 따라 타자는 경기당 3.1타석, 선발은 1이닝, 구원은 0.42이닝(최소 45이닝)을 게임 기준으로 씁니다. 기준에 못 미치면 종합 전력은 60점에, 경기에서 쓰는 타격·투구 확률은 당시 리그 평균에 가까워집니다.'],
     ['선수단 운영','두 교체 버튼으로 타순과 보직을 맞바꿉니다. 본래 보직이 아닌 구원 투수의 선발 전환은 전력 −13, 선발의 구원 전환은 −5입니다. 불펜 1번부터 중요한 상황에 우선 투입하고 9회 접전은 마무리를 우선합니다. 시즌을 진행하기 전에 운영 방식을 정하세요.'],
     ['시즌 진행','시즌 시뮬레이션 한 번으로 정규시즌부터 한국시리즈까지 마칩니다. 팀당 144경기, 상대마다 홈 8경기와 원정 8경기입니다. 정규시즌은 연장 12회까지, 포스트시즌은 승부가 날 때까지 진행합니다. 승률이 같으면 득실차, 득점, 추첨 순으로 비교합니다. 1위와 4위, 2위와 3위가 5전 3선승 준결승을 치릅니다. 한국시리즈는 7전 4선승입니다.'],
     ['재계약과 성장','시즌마다 6명의 계약이 끝납니다. 타자 1명, 투수 1명을 보호하고 4명을 보강합니다. 기록 자체는 보존하고 나이에 따라 게임 전력만 변합니다. 시즌 집중 훈련은 해마다 새로 지정합니다.'],
@@ -900,9 +1130,17 @@ function actions(raw){
     case 'close':return closeSheet();
     case 'sheetback':return backSheet();
     case 'sources':return showSheet('sources','기록과 출처',`<div class="panel">${sourcesBlock()}</div>`);
-    case 'club':home.club=n;return paint();
+    case 'club':{
+      if(s||!clubs[n]||n===home.club)return;
+      home.club=n;theme();
+      document.querySelectorAll('.clubbtn').forEach((el,i)=>{
+        el.classList.toggle('on',i===n);el.setAttribute('aria-pressed',String(i===n));
+      });
+      $('#teamname').placeholder=clubs[n][0];
+      return;
+    }
     case 'level':home.level=n;return paint();
-    case 'shuffle':home.seed=fresh();home.ownSeed=false;return paint();
+    case 'shuffle':home.seed=fresh();home.ownSeed=false;paint();return reveal($('.peek tbody'),5,175);
     case 'found':{
       if(s)return;
       const backup=loadSlot(slot);
@@ -912,7 +1150,7 @@ function actions(raw){
       }catch(e){notify(e.message);return;}
       choice=null;page='home';return commit(true);
     }
-    case 'choose':if(s.offers.includes(n)){focusChoice(n);paint();}return;
+    case 'choose':if(n!==choice&&s.offers.includes(n)){focusChoice(n);refreshScout();}return;
     case 'pick':{
       if(draftLock||n!==choice||!E.draft(s,n,assignment))return;
       draftLock=true;setTimeout(()=>{draftLock=false;},285);
@@ -922,20 +1160,26 @@ function actions(raw){
       else notify(get(n).name+' 지명 완료');
       return;
     }
-    case 'drafttab':draftTab=b;return paint();
+    case 'drafttab':return tabPreference(b);
     case 'reroll':if(E.reroll(s)){choice=null;commit();}return;
     case 'autopick':return ask('남은 선수를 자동으로 뽑을까요?',`이미 지명한 선수는 유지합니다. 남은 ${s.total-s.pick}명은 매번 나온 네 후보 중 게임 전력이 높은 선수를 뽑습니다.`,'doauto','자동 지명');
     case 'doauto':closeSheet();E.autoDraft(s);choice=null;return commit(true);
     case 'slots':return showSheet('slots','선수단 구성',openSlots()+`<div class="panel">${btn('명단 전체 보기','nav:squad','btn w100')}</div>`);
-    case 'player':return playerDetail(n,'real',sheet.open);
-    case 'playerkind':return playerDetail(n,c);
-    case 'seasonrecord':return playerDetail(n,'real',true);
+    case 'player':return playerDetail(n,statTab,sheet.open);
+    case 'playerkind':tabPreference(c);return playerDetail(n,c);
+    case 'seasonrecord':return playerDetail(n,statTab,true);
     case 'edit':return editSquad(b);
     case 'squadtab':squadTab=b;swapFrom=null;return paint();
-    case 'arrange':E.autoArrange(s);swapFrom=null;commit();return notify('타순과 투수 보직을 추천 순서로 편성했습니다.');
+    case 'arrange':E.autoArrange(s);swapFrom=null;commit();reveal($('.roster tbody'),4,160);return notify('타순과 투수 보직을 추천 순서로 편성했습니다.');
     case 'swap':{
       if(swapFrom?.part===b){
-        E.swap(s,b,swapFrom.x,m);swapFrom=null;return commit();
+        const first=swapFrom.x;
+        E.swap(s,b,first,m);swapFrom=null;commit();
+        if(first!==m){
+          const rows=document.querySelectorAll('.roster tbody tr');
+          reveal(rows[first],first<m?10:-10);reveal(rows[m],first<m?-10:10);
+        }
+        return;
       }else{swapFrom={part:b,x:m};paint();return;}
     }
     case 'tactic':s.tactics[b]=m;return commit();
@@ -953,8 +1197,15 @@ function actions(raw){
     case 'statpost':statPost=!!n;return paint();
     case 'sortstat':sortStat=b;return paint();
     case 'protect':E.openProtection(s);return commit(true);
-    case 'keep':if(E.expiring(s.year).includes(n))s.protect[n<9?0:1]=n;return commit();
-    case 'autokeep':E.autoProtect(s);return commit();
+    case 'keep':
+    case 'autokeep':{
+      if(a==='autokeep')E.autoProtect(s);else if(E.expiring(s.year).includes(n))s.protect[n<9?0:1]=n;
+      commit();
+      for(const row of document.querySelectorAll('.contract.on')){
+        if(a==='autokeep'||row.querySelector(`[data-a="keep:${n}"]`))motion(row.querySelector('.radio'),[{transform:'scale(.65)'},{transform:'scale(1.14)'},{transform:'none'}],235);
+      }
+      return;
+    }
     case 'backresult':if(s.phase==='protect')s.phase='result';return commit(true);
     case 'nextyear':return ask('재계약을 확정할까요?',`${s.protect.map(i=>esc(player(s,i).name)).join(', ')} 선수를 남기고 4명을 보강합니다. 이번 시즌 엔트리는 구단 연혁에 보관합니다.`,'newseason','확정하고 지명');
     case 'newseason':closeSheet();if(E.nextYear(s)){choice=null;statPost=false;commit(true);}return;
@@ -987,7 +1238,7 @@ function actions(raw){
 }
 document.addEventListener('click',ev=>{
   const target=ev.target.closest('[data-a]');
-  if(!target||target.disabled)return;
+  if(!target||target.disabled||simBusy)return;
   const act=target.dataset.a;
   actions(act);
   if(ev.detail===0&&act&&!sheet.open){
@@ -1020,7 +1271,7 @@ document.addEventListener('change',ev=>{
   if(!el.dataset.change)return;
   const [key,i]=el.dataset.change.split(':'),v=el.value;
   switch(key){
-    case 'assign':assignment=+v;return paint();
+    case 'assign':assignment=+v;return refreshScout();
     case 'focus':s.focus[+i]=+v;return commit();
     case 'calpage':calPage=+v;break;
     case 'sortstat':sortStat=v;break;

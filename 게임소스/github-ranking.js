@@ -6,6 +6,7 @@ function DynastyGitHub(E,R) {
   const marker='[왕조건설]';
   const base='https://github.com/';
   const rowsByKey=new Map(E.records.map((r,i)=>[r.key,i]));
+  let oldIndices;
   const tokenRe=/^WJ1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([a-f0-9]{8})$/;
   function validRepo(name){
     if(typeof name!=='string')return false;
@@ -38,13 +39,17 @@ function DynastyGitHub(E,R) {
   function encode(p){
     const {version,db,seed,name,manager,club,level,seasons}=p;
     const n=seasons.length;
-    const header=base64(new TextEncoder().encode(JSON.stringify([version,db,seed,name,manager,club,level,n])));
+    // The first eight fields reproduce launch codes exactly. Row order depends
+    // on ratings, so the two optional upgrade years also select the index table.
+    const upgrade=p.ratingsFrom===undefined?[]:[p.ratingsFrom,p.draftFrom];
+    const indices=upgrade.length?rowsByKey:(oldIndices??=new Map(E.classic().records.map((r,i)=>[r.key,i])));
+    const header=base64(new TextEncoder().encode(JSON.stringify([version,db,seed,name,manager,club,level,n,...upgrade])));
     const data=[];
     check(E.records.length<=65536&&n>0);
     for(const [y,z] of seasons.entries()){
       check(z.picks.length===(y?4:20));
       for(const [slot,k,rolls] of z.picks){
-        const ix=rowsByKey.get(k);
+        const ix=indices.get(k);
         check(ix!==undefined&&slot>=0&&slot<=19&&rolls>=0&&rolls<=3);
         data.push(slot*4+rolls,ix>>8,ix&255);
       }
@@ -66,18 +71,22 @@ function DynastyGitHub(E,R) {
     const m=tokenRe.exec(code);
     check(m&&m[1].length<1000&&m[3]===crc(m[1],m[2]));
     const header=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes(m[1])));
-    check(Array.isArray(header)&&header.length===8);
-    const [version,db,seed,name,manager,club,level,n]=header;
+    check(Array.isArray(header)&&(header.length===8||header.length===10));
+    const [version,db,seed,name,manager,club,level,n,ratingsFrom,draftFrom]=header;
     check(version===E.VERSION&&db===E.data.v&&Number.isInteger(level)&&level>=0&&level<=2);
     check([seed,name,manager].every(v=>typeof v==='string'&&v.length&&v.length<=22));
     const input=bytes(m[2]),seasons=[];
     check(Number.isSafeInteger(n)&&n>=1&&input.length>=40*n+46);
+    const upgraded=header.length===10;
+    if(upgraded)check(E.rules===2&&Number.isSafeInteger(ratingsFrom)&&ratingsFrom>=1&&ratingsFrom<=n&&
+      Number.isSafeInteger(draftFrom)&&draftFrom>=ratingsFrom&&draftFrom<=ratingsFrom+1);
+    const rows=upgraded?E.records:E.classic().records;
     let i=0;
     const read=()=>{check(i<input.length);return input[i++];};
     for(let y=0;y<n;y++){
       const picks=[],changes=[];
       for(let j=0;j<(y?4:20);j++){
-        const a=read(),row=E.records[read()*256+read()];
+        const a=read(),row=rows[read()*256+read()];
         check(a<80&&row);
         picks.push([a>>2,row.key,a&3]);
       }
@@ -89,7 +98,7 @@ function DynastyGitHub(E,R) {
       seasons.push(line);
     }
     check(i===input.length);
-    return {version,db,seed,name,manager,club,level,seasons};
+    return {version,db,seed,name,manager,club,level,...(upgraded?{ratingsFrom,draftFrom}:{}),seasons};
   }
   function draft(repo,p){
     check(validRepo(repo));

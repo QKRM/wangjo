@@ -1,7 +1,12 @@
 /* 왕조건설 · 클라이언트와 검증용 Node가 함께 쓰는 시뮬레이터 */
 'use strict';
-function DynastyEngine(data) {
+function DynastyEngine(data, rules=2) {
   const VERSION = 1;
+  // The save format is stable. Only instantiate the first ruleset when an
+  // earlier draft, finished season or leaderboard replay requires it.
+  let firstEdition;
+  const classic=()=>rules===1?api:(firstEdition??=DynastyEngine(data,1));
+  const forSeason=s=>s.league&&!s.ratingsFrom?classic():api;
   const clubs = [
     ['KIA','KIA 타이거즈','광주'],['삼성','삼성 라이온즈','대구'],['LG','LG 트윈스','서울'],
     ['두산','두산 베어스','서울'],['KT','KT 위즈','수원'],['SSG','SSG 랜더스','인천'],
@@ -64,7 +69,10 @@ function DynastyEngine(data) {
     const n=r.p?r.bf:r.pa;
     z.n+=n; z.hit+=r.h-r.hr;z.hr+=r.hr;z.bb+=r.bb+r.hbp;z.k+=r.k;
     if(r.p){z.earned+=r.er;z.outs+=r.outs;}
-    else{z.tb+=r.tb;z.ab+=r.ab;z.ob+=r.h+r.bb+r.hbp;z.obden+=r.ab+r.bb+r.hbp+r.sf;}
+    else{
+      z.tb+=r.tb;z.ab+=r.ab;z.ob+=r.h+r.bb+r.hbp;z.obden+=r.ab+r.bb+r.hbp+r.sf;
+      z.games=Math.max(z.games||0,r.g);z.sb=(z.sb||0)+r.sb;z.xbh=(z.xbh||0)+r.db+r.tr;
+    }
   }
   function blankLeague(){return {n:0,hit:0,hr:0,bb:0,k:0,earned:0,outs:0,tb:0,ab:0,ob:0,obden:0};}
   for(const [id,y,team,pos,age,g,pa,ab,h,hr,rbi,sb,r,db,tr,bb,hbp,k,cs,sf,sh,tb,e,gdp,av,obp,slg,ops] of data.b){
@@ -78,6 +86,15 @@ function DynastyEngine(data) {
     addRecord({id,y,team,pos,age,g,outs,era,w,l,sv,hld,k,bb,h,hr,hbp,r,er,bf,cg,sho,starter,finisher,ipg,p:true});
   }
   const get=k=>byKey.get(k);
+  // Use actual outs (including the last third of an inning), not appearances
+  // or batters faced. A relief season and a starter season carry different loads.
+  function workload(r){
+    const games=lg[r.y].b.games;
+    const target=r.p?(r.starter?games:Math.max(45,Math.round(games*.42))):Math.round(games*3.1);
+    const fraction=clamp(r.p?r.outs/(target*3):r.pa/target,0,1);
+    const weight=fraction*fraction*(2-fraction);
+    return {target,weight};
+  }
   for(const r of records) {
     const z=lg[r.y][r.p?'p':'b'];
     const n=r.p?r.bf:r.pa;
@@ -86,15 +103,22 @@ function DynastyEngine(data) {
     const effect=(count,kind,prior)=>clamp(Math.log((count+prior*z[kind]/z.n)/((n+prior)*z[kind]/z.n)),-1.25,1.12);
     r.q={hit:effect(r.h-r.hr,'hit',r.p?210:135),hr:effect(r.hr,'hr',r.p?250:125),
       bb:effect(r.bb+r.hbp,'bb',r.p?136:95),k:effect(r.k,'k',105)};
+    const load=rules===1?null:workload(r),w=load?load.weight:1;
+    r.load=load;
+    // Blend event rates toward the season's league average and the overall
+    // grade toward 60, the reserve baseline. Apply the same difference in play.
+    r.loadCost=4*(1-w);
+    const scaleEvents=()=>{if(w<1)for(const k of Object.keys(r.q))r.q[k]*=w;};
     if(r.p){
       r.valid=r.outs>=60 && r.era!==null;
       r.eligible=[...(r.starter?range(9,14):[]),...(!r.starter||r.sv+r.hld>=6?range(14,20):[])];
       r.relief=r.eligible.includes(14);
       r.whip=div(3*(r.bb+r.h),r.outs);
       const delta=d*(27*z.earned/z.outs-(r.era||0)/100);
-      r.run=clamp(delta,-3.5,3.5);
+      r.run=clamp(delta,-3.5,3.5)*w;
       r.rate=rating(64+6.3*delta+8*r.q.k-7*r.q.bb-5*r.q.hr-18*r.q.hit+Math.min(3,r.outs/175));
-      r.stam=rating(34+r.ipg*8+r.outs/53);
+      scaleEvents();
+      r.stam=rating(34+(r.ipg*8+r.outs/53)*(.7+.3*w));
       r.skills=[['구위',rating(65+32*r.q.k-20*r.q.hit)],['제구',rating(64-38*r.q.bb)],['피홈런 억제',rating(66-27*r.q.hr)],['체력',r.stam]];
     }else{
       r.valid=r.pa>=100 && r.pos!=='P' && r.ops!==null;
@@ -103,8 +127,14 @@ function DynastyEngine(data) {
       r.rate=rating(64+112*d*diff+Math.min(5,52*r.sb/(r.pa+80))+Math.min(3,r.pa/185));
       r.speed=clamp((r.sb+4)/(r.pa+118),0,.12);
       r.gap=clamp((r.db+r.tr+6)/(r.h-r.hr+31),.11,.37);
+      scaleEvents();
+      if(w<1){
+        r.speed=w*r.speed+(1-w)*div(z.sb,z.n);
+        r.gap=w*r.gap+(1-w)*div(z.xbh,z.hit);
+      }
       r.skills=[['정확도',rating(64+70*r.q.hit-12*r.q.k)],['장타력',rating(66+26*r.q.hr+45*(r.gap-.21))],['선구안',rating(63+34*r.q.bb-5*r.q.k)],['주루',rating(46+485*r.speed)]];
     }
+    if(w<1)r.rate=rating(60+(r.rate-60)*w);
     if(r.valid)for(const i of r.eligible)bySlot[i].push(r);
   }
   for(const a of profiles.values())a.sort((a,b)=>b.y-a.y||Number(a.p)-Number(b.p));
@@ -124,6 +154,7 @@ function DynastyEngine(data) {
     return st;
   }
   function startDraft(s){
+    if(rules===2)s.draftFrom??=s.year;
     s.phase='draft';s.total=s.roster.filter(x=>!x).length;s.pick=0;s.refresh=s.year===1?3:1;
     s.seen=[];s.offers=[];s.spins=0;s.yearLog=[];s.league=null;s.decisions=[];
     makePack(s);
@@ -136,6 +167,7 @@ function DynastyEngine(data) {
     if(s.phase!=='draft'||s.pick>=s.total)throw Error('지명이 종료되었습니다.');
     const rng=random(hash(s.seed,'draft',s.year,s.pick,s.spins));
     const open=roleOpen(s,currentP(s));
+    const pools=s.draftFrom?bySlot:classic().bySlot;
     const taken=new Set(s.roster.filter(Boolean).map(x=>get(x.key).id).concat(s.leaving));
     const seen=new Set(s.seen), years=new Set(), names=new Set(), eras=new Set(), pack=[];
     const tiers=special(s)?[[0,.035],[.006,.11],[.05,.31],[.08,.6]]:[[.025,.25],[.04,.37],[.17,.64],[.13,1]];
@@ -144,7 +176,7 @@ function DynastyEngine(data) {
       let found;
       for(let t=0;t<180&&!found;t++){
         const slot=sample(open,rng);
-        const pool=bySlot[slot];
+        const pool=pools[slot];
         const idx=t<85?Math.floor((l+rng()*(u-l))*pool.length):Math.floor(rng()*pool.length);
         const r=pool[idx];
         if(!r||taken.has(r.id)||names.has(r.name)||years.has(r.y)||seen.has(r.key))continue;
@@ -153,7 +185,7 @@ function DynastyEngine(data) {
         found=r;
       }
       if(!found){
-        const alternatives=bySlot[open[0]].filter(r=>!taken.has(r.id)&&!names.has(r.name)&&!years.has(r.y)&&!seen.has(r.key));
+        const alternatives=pools[open[0]].filter(r=>!taken.has(r.id)&&!names.has(r.name)&&!years.has(r.y)&&!seen.has(r.key));
         found=sample(alternatives,rng);
       }
       if(!found)throw Error('지명 후보를 구성할 수 없습니다.');
@@ -330,6 +362,7 @@ function DynastyEngine(data) {
   const zeros=()=>times(20,zero);
   function startLeague(s){
     if(s.phase!=='ready'||s.roster.some(v=>!v))return false;
+    if(rules===2)s.ratingsFrom??=s.year;
     s.league={teams:rivals(s),days:calendar(s.seed,s.year),day:0,table:times(10,emptyStanding),games:[],boxes:[],stats:times(10,zeros),
       fatigue:times(10,()=>Array(20).fill(0)),ps:null,champion:null,rank:0,exit:'',awards:[]};
     s.phase='league';return true;
@@ -393,7 +426,7 @@ function DynastyEngine(data) {
   }
   function atBat(rng,b,p,boost,drain,tactic,home){
     const x=b.q,z=p.q;
-    const d=boost*.012+drain*.011-p.run*.022+(home?.009:0);
+    const d=(boost-b.loadCost)*.012+(drain+p.loadCost)*.011-p.run*.022+(home?.009:0);
     const power=tactic===1,run=tactic===-1;
     const bb=clamp(.090*Math.exp(.68*x.bb+.64*z.bb+d*.58),.028,.204);
     const hr=clamp(.0265*Math.exp(.78*x.hr+.64*z.hr+d*1.55)*(power?1.19:run?.93:1),.001,.095);
@@ -649,12 +682,36 @@ function DynastyEngine(data) {
   // Finish a whole season, including any older save made between games.
   function runSeason(s){
     if(!['ready','league','qualify','semi','final'].includes(s.phase))return false;
+    if(forSeason(s)!==api)return classic().runSeason(s);
     if(s.phase==='ready'&&!startLeague(s))return false;
     if(s.phase==='league')simulate(s,144);
     if(s.phase==='qualify')beginPost(s);
     if(s.phase==='semi')simulate(s,5);
     if(s.phase==='final')simulate(s,7);
     return s.phase==='result';
+  }
+  // Yield actual standings every six games. The iterator only advances a
+  // private copy of the club. runSeason can finish the rest at any boundary.
+  function* seasonFrames(s){
+    const sim=forSeason(s);
+    if(s.phase==='ready'&&!sim.startLeague(s))throw Error('개막 준비를 확인하세요.');
+    const l=s.league;
+    while(s.phase==='league'){
+      sim.simulate(s,Math.min(6,144-l.day));
+      const {w,d,l:losses}=l.table[0];
+      yield {stage:'league',day:l.day,rank:sim.ranks(s).indexOf(0)+1,w,l:losses,d};
+    }
+    if(s.phase==='qualify')sim.beginPost(s);
+    while(s.phase==='semi'||s.phase==='final'){
+      const stage=s.phase,series=l.ps.series.find(x=>x.teams.includes(0)&&x.winner===null);
+      if(!series)throw Error('시리즈 대진을 확인하세요.');
+      const user=series.teams.indexOf(0);
+      sim.simulate(s,1);
+      yield {stage,opponent:series.teams[1-user],target:series.target,
+        own:series.wins[user],other:series.wins[1-user],winner:series.winner,
+        games:series.games.map(g=>g.win===0)};
+    }
+    if(s.phase!=='result')throw Error('진행할 수 없는 시즌입니다.');
   }
   function batterStat(a){
     const obp=div(a.h+a.bb,a.ab+a.bb+a.sf),slg=div(a.h+a.db+2*a.tr+3*a.hr,a.ab);
@@ -721,6 +778,8 @@ function DynastyEngine(data) {
     req(s&&s.v===VERSION&&s.db===data.v&&Object.hasOwn(phases,s.phase));
     req(array(s.names,10)&&s.names.every(x=>text(x,14))&&new Set(s.names).size===10&&num(s.club,9)&&num(s.level,2)&&text(s.seed,22));
     req(num(s.year,100000)&&s.year>=1&&members(s.roster,s.phase==='draft')&&order(s)&&text(s.manager,12)&&Array.isArray(s.decisions));
+    for(const from of [s.draftFrom,s.ratingsFrom])if(from!==undefined)req(num(from,s.year)&&from>=1);
+    if(s.ratingsFrom)req((s.draftFrom||s.year+1)-s.ratingsFrom===0||(s.draftFrom||s.year+1)-s.ratingsFrom===1);
     req([s.streak,s.longest,s.titles,s.dynasties].every(x=>num(x,s.year))&&s.longest>=s.streak&&s.titles>=s.longest);
     req(array(s.focus,2)&&array(s.protect,2)&&s.focus.every((i,k)=>i===-1||(k?pitchingSlots:batterSlots).includes(i)));
     req([-1,0,1].includes(s.tactics.hit)&&[-1,0,1].includes(s.tactics.pen));
@@ -769,10 +828,11 @@ function DynastyEngine(data) {
     if(d.game!=='왕조건설'||d.schema!==VERSION||d.checksum!==hash(JSON.stringify(d.state)))throw Error('왕조건설 저장 파일이 아니거나 내용이 변경되었습니다.');
     return check(d.state);
   }
-  return {VERSION,data,clubs,slots,code,position,phases,levels,batterSlots,pitchingSlots,allSlots,records,get,profiles,bySlot,lg,source,playLabel,
+  const api={VERSION,rules,classic,forSeason,data,clubs,slots,code,position,phases,levels,batterSlots,pitchingSlots,allSlots,records,get,profiles,bySlot,lg,source,playLabel,
     range,clamp,hash,random,div,avg,tot,create,makePack,reroll,special,slotFit,currentP,roleOpen,defaultSlot,draft,autoPick,autoDraft,
     player,growth,bonus,value,fieldSlot,rolePenalty,swap,autoArrange,expiring,nextExpiry,startLeague,calendar,ranks,split,teamAt,athlete,
-    possibleMatch,pitchIndex,outcome,simulate,runSeason,beginPost,leaders,batterStat,pitcherStat,openProtection,autoProtect,nextYear,
+    possibleMatch,pitchIndex,outcome,simulate,runSeason,seasonFrames,beginPost,leaders,batterStat,pitcherStat,openProtection,autoProtect,nextYear,
     B_FIELDS,P_FIELDS,power,check,serialize,read};
+  return api;
 }
 if(typeof module!=='undefined'&&module.exports)module.exports=DynastyEngine;

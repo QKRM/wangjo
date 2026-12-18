@@ -1,0 +1,20 @@
+# Public release allowlist. Keep saves, raw data, QA and development notes private.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/docs/
+/docs/*
+!/docs/index.html
+!/docs/.nojekyll
+!/게임소스/
+/게임소스/*
+!/게임소스/build.py
+!/게임소스/index.tmpl
+!/게임소스/style.css
+!/게임소스/engine.js
+!/게임소스/ranking.js
+!/게임소스/github-ranking.js
+!/게임소스/github-board.js
+!/게임소스/ui.js
+!/게임소스/kbo.json
